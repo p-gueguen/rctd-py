@@ -60,8 +60,9 @@ class RCTDConfig(NamedTuple):
     device: str = "auto"
     #: Use ``torch.compile``. The first run in a new environment compiles kernels: 10-20 min with
     #: torch 2.14, up to hours with torch 2.4-2.7 (torch 2.4 recompiles in every new process).
-    #: ``False`` skips it at about 15% slower runs (the box-QP solver then uses TorchScript, the
-    #: rest runs eagerly); also for environments without CUDA development headers.
+    #: ``False`` skips it at about 15% slower runs (the box-QP solver then uses eager adaptive
+    #: sweeps and the rest runs eagerly; fused Triton/numba kernels already bypass torch.compile
+    #: when active); also for environments without CUDA development headers.
     compile: bool = True
     #: ``{cell_type -> class}`` mapping for hierarchical fallback in doublet mode;
     #: ``None`` makes each type its own class.

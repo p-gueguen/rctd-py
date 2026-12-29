@@ -18,7 +18,7 @@ import torch
 from rctd._irwls import (
     _cuda_eigh_threshold,
     _psd_batch,
-    _solve_box_qp_batch_adaptive_jit,
+    _solve_box_qp_batch_adaptive,
     _solve_box_qp_batch_impl,
 )
 
@@ -255,31 +255,31 @@ def test_psd_batch_cpu_restores_thread_count_on_linalg_retry(monkeypatch):
         torch.set_num_threads(prev)
 
 
-# ─── Box-QP equivalence: eager vs JIT ───────────────────────────────────
+# ─── Box-QP equivalence: fixed-sweep vs adaptive eager ──────────────────
 
 
 @pytest.mark.parametrize("K", [3, 8, 16, 32, 78, 100])
-def test_solve_box_qp_jit_matches_eager_across_K(K):
-    """Eager Python loop and JIT-script loop must agree across K within
-    IRWLS-meaningful tolerance. The JIT path has batch-level early exit
-    (eager runs all 50 sweeps); both should converge to the same answer."""
+def test_solve_box_qp_adaptive_matches_eager_across_K(K):
+    """Fixed-sweep loop and adaptive early-exit loop must agree across K within
+    IRWLS-meaningful tolerance. The adaptive path has batch-level early exit
+    (fixed-sweep runs all 50 sweeps); both should converge to the same answer."""
     N = 32
     D = _make_psd_batch(N, K, seed=42)
     d = torch.randn(N, K, generator=torch.Generator().manual_seed(43), dtype=torch.float64)
     lb = -torch.ones(N, K, dtype=torch.float64)
 
     x_eager = _solve_box_qp_batch_impl(D, d, lb, n_sweeps=50)
-    x_jit = _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
+    x_adaptive = _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
 
     # IRWLS converges to within min_change=0.001 in production; 1e-4 is
     # tighter than that and well within the noise floor of the outer loop.
-    np.testing.assert_allclose(x_eager.numpy(), x_jit.numpy(), atol=1e-4, rtol=1e-4)
+    np.testing.assert_allclose(x_eager.numpy(), x_adaptive.numpy(), atol=1e-4, rtol=1e-4)
 
 
-def test_solve_box_qp_jit_matches_eager_ill_conditioned():
+def test_solve_box_qp_adaptive_matches_eager_ill_conditioned():
     """Stress test: ill-conditioned D matrices (cond ~ 1e6, mimics real IRWLS
-    Hessians on sparse data). JIT and eager must agree even when convergence
-    is slow and the early exit fires at very different sweep counts."""
+    Hessians on sparse data). Adaptive and fixed-sweep must agree even when
+    convergence is slow and the early exit fires at very different sweep counts."""
     K = 45
     N = 64
     D = _make_psd_batch(N, K, seed=999, ill_conditioned=True)
@@ -287,13 +287,13 @@ def test_solve_box_qp_jit_matches_eager_ill_conditioned():
     lb = -torch.ones(N, K, dtype=torch.float64)
 
     x_eager = _solve_box_qp_batch_impl(D, d, lb, n_sweeps=50)
-    x_jit = _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
+    x_adaptive = _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
 
     # Slightly looser tolerance for ill-conditioned: convergence-noise dominated
-    np.testing.assert_allclose(x_eager.numpy(), x_jit.numpy(), atol=1e-3, rtol=1e-3)
+    np.testing.assert_allclose(x_eager.numpy(), x_adaptive.numpy(), atol=1e-3, rtol=1e-3)
 
 
-def test_solve_box_qp_jit_matches_eager_at_active_lower_bound():
+def test_solve_box_qp_adaptive_matches_eager_at_active_lower_bound():
     """When the lower-bound constraint is actually binding for many coords,
     the clamp logic must produce identical results in both paths."""
     K = 32
@@ -304,17 +304,16 @@ def test_solve_box_qp_jit_matches_eager_at_active_lower_bound():
     lb = torch.zeros(N, K, dtype=torch.float64)
 
     x_eager = _solve_box_qp_batch_impl(D, d, lb, n_sweeps=50)
-    x_jit = _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
+    x_adaptive = _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
 
-    np.testing.assert_allclose(x_eager.numpy(), x_jit.numpy(), atol=1e-4, rtol=1e-4)
+    np.testing.assert_allclose(x_eager.numpy(), x_adaptive.numpy(), atol=1e-4, rtol=1e-4)
     # Sanity: many coords should be at the bound
-    assert (x_jit == 0).any()
+    assert (x_adaptive == 0).any()
 
 
-def test_solve_box_qp_dispatch_uses_jit_when_compile_disabled():
-    """With _USE_COMPILE=False, _solve_box_qp_batch must return values matching
-    the JIT path (post-fix), not the previous eager implementation. This pins
-    the dispatch change."""
+def test_solve_box_qp_dispatch_uses_adaptive_when_compile_disabled():
+    """With _USE_COMPILE=False, _solve_box_qp_batch_fixed must return values
+    matching the adaptive fallback path, not the fixed-sweep implementation."""
     import rctd._irwls as _irwls
 
     K = 32  # any K>2 exercises the dispatch logic
@@ -327,8 +326,8 @@ def test_solve_box_qp_dispatch_uses_jit_when_compile_disabled():
     try:
         _irwls._USE_COMPILE = False
         x_dispatch = _irwls._solve_box_qp_batch_fixed(D, d, lb, n_sweeps=50)
-        x_jit = _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
-        np.testing.assert_allclose(x_dispatch.numpy(), x_jit.numpy(), atol=1e-6)
+        x_adaptive = _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
+        np.testing.assert_allclose(x_dispatch.numpy(), x_adaptive.numpy(), atol=1e-6)
     finally:
         _irwls._USE_COMPILE = saved
 
@@ -364,11 +363,10 @@ def test_psd_batch_gpu_path_at_k78_matches_cpu_offload_within_tol():
 # ─── CPU perf neutrality ─────────────────────────────────────────────────
 
 
-def test_solve_box_qp_jit_no_cpu_perf_regression():
-    """JIT path on CPU must not be dramatically slower than the eager path.
-    Users without GPUs (or with `compile=False`) on older PyTorch versions
-    must not see a regression. Allow up to 4x slower (TorchScript dispatch
-    overhead is real but bounded) — anything worse signals a problem."""
+def test_solve_box_qp_adaptive_no_cpu_perf_regression():
+    """Adaptive eager path on CPU must not be dramatically slower than the
+    fixed-sweep eager path. Allow up to 4x slower — anything worse signals a
+    problem."""
     import time
 
     K = 32
@@ -377,24 +375,22 @@ def test_solve_box_qp_jit_no_cpu_perf_regression():
     d = torch.randn(N, K, generator=torch.Generator().manual_seed(2026), dtype=torch.float64)
     lb = -torch.ones(N, K, dtype=torch.float64)
 
-    # Warmup JIT (first call compiles the script)
-    _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
+    _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
 
     n_runs = 3
     t_eager = float("inf")
-    t_jit = float("inf")
+    t_adaptive = float("inf")
     for _ in range(n_runs):
         t0 = time.perf_counter()
         _solve_box_qp_batch_impl(D, d, lb, n_sweeps=50)
         t_eager = min(t_eager, time.perf_counter() - t0)
         t0 = time.perf_counter()
-        _solve_box_qp_batch_adaptive_jit(D, d, lb, n_sweeps=50)
-        t_jit = min(t_jit, time.perf_counter() - t0)
+        _solve_box_qp_batch_adaptive(D, d, lb, n_sweeps=50)
+        t_adaptive = min(t_adaptive, time.perf_counter() - t0)
 
-    # On CPU TorchScript may be slightly slower (dispatch overhead) or faster
-    # (early exit). 4x ceiling is generous — typical observation is <1.5x.
-    assert t_jit < 4.0 * t_eager, (
-        f"JIT path 4x+ slower than eager on CPU: jit={t_jit:.3f}s eager={t_eager:.3f}s"
+    assert t_adaptive < 4.0 * t_eager, (
+        f"Adaptive path 4x+ slower than fixed-sweep on CPU: "
+        f"adaptive={t_adaptive:.3f}s eager={t_eager:.3f}s"
     )
 
 
@@ -406,9 +402,9 @@ def test_full_mode_results_unchanged(synthetic_data):
     against the dispatch change (within IRWLS convergence tolerance).
 
     Compares two configurations on the same data:
-      A) compile=False (now uses JIT box-QP per the v0.3.2 dispatch fix)
-      B) explicitly-eager box-QP (forcibly re-dispatches to the old eager
-         implementation by monkey-patching the dispatch function)
+      A) compile=False (uses adaptive box-QP fallback)
+      B) explicitly fixed-sweep box-QP (forcibly re-dispatches to
+         _solve_box_qp_batch_impl by monkey-patching the dispatch function)
     Both must agree within tolerance.
     """
     from rctd import RCTDConfig, Reference, run_rctd
@@ -421,19 +417,19 @@ def test_full_mode_results_unchanged(synthetic_data):
 
     config = RCTDConfig(UMI_min=10, device="cpu", dtype="float64", compile=False)
 
-    # Run A: post-fix dispatch (JIT path)
+    # Run A: post-fix dispatch (adaptive path)
     res_a = run_rctd(spatial, ref, mode="full", config=config, batch_size=50)
 
-    # Run B: forcibly use eager Python path
+    # Run B: forcibly use fixed-sweep Python path
     import rctd._irwls as _irwls
 
-    saved = _irwls._solve_box_qp_batch_adaptive_jit
+    saved = _irwls._solve_box_qp_batch_adaptive
     try:
-        # Monkey-patch so dispatch reaches eager when compile=False
-        _irwls._solve_box_qp_batch_adaptive_jit = _solve_box_qp_batch_impl
+        # Monkey-patch so dispatch reaches fixed-sweep when compile=False
+        _irwls._solve_box_qp_batch_adaptive = _solve_box_qp_batch_impl
         res_b = run_rctd(spatial, ref, mode="full", config=config, batch_size=50)
     finally:
-        _irwls._solve_box_qp_batch_adaptive_jit = saved
+        _irwls._solve_box_qp_batch_adaptive = saved
 
     # Both runs must produce numerically equivalent weights
     np.testing.assert_allclose(res_a.weights, res_b.weights, atol=1e-3, rtol=1e-3)
@@ -455,12 +451,12 @@ def test_doublet_mode_results_unchanged(synthetic_data):
 
     import rctd._irwls as _irwls
 
-    saved = _irwls._solve_box_qp_batch_adaptive_jit
+    saved = _irwls._solve_box_qp_batch_adaptive
     try:
-        _irwls._solve_box_qp_batch_adaptive_jit = _solve_box_qp_batch_impl
+        _irwls._solve_box_qp_batch_adaptive = _solve_box_qp_batch_impl
         res_b = run_rctd(spatial, ref, mode="doublet", config=config, batch_size=10)
     finally:
-        _irwls._solve_box_qp_batch_adaptive_jit = saved
+        _irwls._solve_box_qp_batch_adaptive = saved
 
     # Hard discrete labels must match exactly
     np.testing.assert_array_equal(res_a.spot_class, res_b.spot_class)
