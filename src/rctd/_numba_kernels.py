@@ -1260,7 +1260,7 @@ def irwls_derivatives(S, Y, w, threshold, active, Q_mat, SQ_mat, x_vals):
 def box_qp_sweeps(D, d, lower_bound, n_sweeps=50):
     """The Gauss-Seidel sweeps of ``_solve_box_qp_batch`` (min 0.5 x'Dx - d'x, x >= lb).
 
-    All ``n_sweeps`` of them, as the compiled ``_solve_box_qp_batch_impl`` does (the TorchScript
+    All ``n_sweeps`` of them, as the compiled ``_solve_box_qp_batch_impl`` does (the adaptive
     fallback stops once the whole batch has converged, which makes a pixel's result depend on its
     batch). Stopping each pixel on its own instead was as exact in float64 after
     ``_finish_box_qp``, but in float32, whose finish tolerance is far looser, it moved weights.

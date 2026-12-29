@@ -1,6 +1,9 @@
 """Tests for torch.compile fallback behavior."""
 
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -35,18 +38,63 @@ class TestBoxQPFallback:
         assert result.shape == (10, 3)
         assert torch.isfinite(result).all()
 
-    def test_compile_false_uses_jit(self, monkeypatch):
-        """When _USE_COMPILE is False, the TorchScript JIT path is used (v0.3.2+).
+    def test_compile_false_uses_adaptive(self, monkeypatch):
+        """When _USE_COMPILE is False, the eager adaptive fallback path is used.
 
-        Before v0.3.2 this path returned the eager Python loop result. v0.3.2
-        rerouted compile=False to `_solve_box_qp_batch_adaptive_jit` to close
-        the K>16 kernel-launch storm on Hopper/Blackwell.
+        Before v0.3.2 this path returned the fixed-sweep eager loop. v0.3.2
+        rerouted compile=False to the adaptive early-exit loop (originally
+        TorchScript; made eager for PyTorch 2.16 compatibility in #67).
         """
         monkeypatch.setattr(_irwls, "_USE_COMPILE", False)
         D, d, lb = _make_small_qp_problem()
         result = _irwls._solve_box_qp_batch_fixed(D, d, lb)
-        expected = _irwls._solve_box_qp_batch_adaptive_jit(D, d, lb)
+        expected = _irwls._solve_box_qp_batch_adaptive(D, d, lb)
         torch.testing.assert_close(result, expected)
+
+    def test_import_and_box_qp_without_torch_jit_script(self):
+        """Import and non-compiled box-QP work when PyTorch 2.16 removes torch.jit APIs."""
+        src_dir = Path(__file__).resolve().parents[1] / "src"
+        code = f"""
+import sys
+import warnings
+from pathlib import Path
+
+src_dir = Path({str(src_dir)!r}).resolve()
+sys.path.insert(0, str(src_dir))
+
+import torch
+
+for name in ("script", "script_method", "trace", "trace_module", "interface", "load"):
+    if hasattr(torch.jit, name):
+        delattr(torch.jit, name)
+
+assert not hasattr(torch.jit, "script")
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    import rctd
+    from rctd import _irwls, _numba_kernels
+
+assert Path(rctd.__file__).resolve().is_relative_to(src_dir), rctd.__file__
+jit_warnings = [str(w.message) for w in caught if "torch.jit" in str(w.message)]
+assert not jit_warnings, jit_warnings
+
+_irwls._USE_COMPILE = False
+_numba_kernels.ENABLED = False
+
+torch.manual_seed(0)
+A = torch.randn(10, 4, 4, dtype=torch.float64)
+D = A @ A.transpose(-1, -2) + 0.1 * torch.eye(4, dtype=torch.float64)
+d = torch.randn(10, 4, dtype=torch.float64)
+lb = -torch.ones(10, 4, dtype=torch.float64)
+
+res_fixed = _irwls._solve_box_qp_batch_fixed(D, d, lb)
+res_batch = _irwls._solve_box_qp_batch(D, d, lb)
+assert res_fixed.shape == (10, 4) and torch.isfinite(res_fixed).all()
+assert res_batch.shape == (10, 4) and torch.isfinite(res_batch).all()
+torch.testing.assert_close(res_fixed, _irwls._solve_box_qp_batch_adaptive(D, d, lb))
+"""
+        subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
     def test_fallback_on_runtime_error(self, monkeypatch):
         """Auto-fallback to eager when compiled version raises RuntimeError."""

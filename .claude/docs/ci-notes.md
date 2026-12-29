@@ -18,6 +18,6 @@ internal compiler error: in gimple_duplicate_bb, at tree-cfg.cc:6545
 This surfaces in `Run slow integration + R concordance tests` and is a
 GCC bug we don't control. **Workaround:** pin slow-test fixtures that
 exercise the box-QP solver to `compile=False` so they take the
-TorchScript JIT path (no g++ involved). Reference: `tests/test_concordance.py`
+eager adaptive fallback (no g++ involved). Reference: `tests/test_concordance.py`
 fixture comment + commit `b2a206f`. Don't try to "fix" this by upgrading
 actions — it's intermittent and tied to the runner image version.

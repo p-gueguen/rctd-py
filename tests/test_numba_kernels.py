@@ -105,7 +105,7 @@ def test_solve_irwls_batch_matches_torch(tables, torch_path, K):
     w, conv = _fit(tables, torch.float64, K)
     torch_path()
     w_ref, conv_ref = _fit(tables, torch.float64, K)
-    # numba runs all 50 QP sweeps, the TorchScript QP stops per batch; both finish to KKT 1e-10
+    # numba runs all 50 QP sweeps, the adaptive fallback stops per batch; both finish to KKT 1e-10
     torch.testing.assert_close(w, w_ref, rtol=0, atol=1e-12 if K <= 2 else 1e-7)
     assert (conv == conv_ref).float().mean() > 0.99
 

@@ -101,7 +101,7 @@ everything else (PSD projection, box QP, full mode's matmuls) is the torch code 
 - Counts index the likelihood tables: the kernels raise on a negative count rather than read
   outside them.
 - **Box QP (K != 2) on CPU**: `box_qp_sweeps` runs all 50 Gauss-Seidel sweeps per pixel, like the
-  compiled solver, then torch's `_finish_box_qp`. Not the TorchScript per-batch early stop (results
+  compiled solver, then torch's `_finish_box_qp`. Not the adaptive fallback per-batch early stop (results
   would depend on the batch), nor a per-pixel one: float32's loose finish tolerance let that move
   weights ~1e-1 and flip calls.
 - **eigh on CPU** runs in chunks on the same pool (`_eigh_chunked`), torch threads set to 1 around
@@ -175,7 +175,7 @@ Tests use `torch.compile(dynamic=True)` which has a ~60s JIT warmup on first run
 
 ### Compile / JIT dispatch
 
-Before touching `_solve_box_qp_batch` or `calc_q_all` dispatch, read `.claude/docs/compile-jit.md` (why `compile=False` takes the TorchScript path, `_USE_COMPILE` states).
+Before touching `_solve_box_qp_batch` or `calc_q_all` dispatch, read `.claude/docs/compile-jit.md` (why `compile=False` takes the adaptive fallback path, `_USE_COMPILE` states).
 
 ## R spacexr Concordance
 

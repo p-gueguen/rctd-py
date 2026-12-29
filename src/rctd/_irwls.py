@@ -578,8 +578,7 @@ def _active_set_box_qp(
     return torch.where(failed.unsqueeze(1), x0, y + lb)
 
 
-@torch.jit.script
-def _solve_box_qp_batch_adaptive_jit(
+def _solve_box_qp_batch_adaptive(
     D: torch.Tensor,
     d: torch.Tensor,
     lower_bound: torch.Tensor,
@@ -587,7 +586,7 @@ def _solve_box_qp_batch_adaptive_jit(
     check_interval: int = 5,
     tol: float = 1e-4,
 ) -> torch.Tensor:
-    """JIT-compiled Gauss-Seidel with batch-level early exit.
+    """Eager Gauss-Seidel with batch-level early exit.
 
     Checks convergence every check_interval sweeps: if the maximum absolute
     change across all pixels and coordinates is below tol, exits early.
@@ -597,13 +596,13 @@ def _solve_box_qp_batch_adaptive_jit(
     x = torch.maximum(d / D_diag, lower_bound)
 
     for sweep in range(n_sweeps):
-        x_prev = x.clone()
+        x_prev = x.clone() if (sweep + 1) % check_interval == 0 else None
         for i in range(K):
             Dx_i = (D[:, i, :] * x).sum(-1)
             residual = d[:, i] - Dx_i + D[:, i, i] * x[:, i]
             x[:, i] = torch.maximum(residual / D[:, i, i], lower_bound[:, i])
 
-        if (sweep + 1) % check_interval == 0:
+        if x_prev is not None:
             max_change = (x - x_prev).abs().max()
             if max_change < tol:
                 break
@@ -699,11 +698,10 @@ def _solve_box_qp_batch_fixed(
 
     global _USE_COMPILE
     if _USE_COMPILE is False or _solve_box_qp_batch_compiled is None:
-        # TorchScript-fused Gauss-Seidel with batch-level early exit. This
-        # path avoids the millions of small CUDA launches the eager Python
-        # implementation would dispatch at K>16 (50 sweeps × K coords ×
-        # IRWLS iters), which dominates wall time on Hopper/Blackwell.
-        return _solve_box_qp_batch_adaptive_jit(D, d, lower_bound, n_sweeps)
+        # Eager Gauss-Seidel with batch-level early exit (no TorchScript,
+        # which PyTorch 2.16 removed). On CUDA sm_70+ (K <= 256) and CPU with
+        # numba, the fused Triton/numba solvers run ahead of this fallback.
+        return _solve_box_qp_batch_adaptive(D, d, lower_bound, n_sweeps)
 
     if _USE_COMPILE is True:
         return _solve_box_qp_batch_compiled(D, d, lower_bound, n_sweeps)
@@ -724,7 +722,7 @@ def _solve_box_qp_batch_fixed(
     if _pop_inductor_codegen_failed():
         # Compiled ran but inductor codegen silently degraded to eager (#27,
         # torch>=2.10 on some platforms). Disable compile so subsequent calls
-        # take the quiet TorchScript JIT path (top of function); return the
+        # take the quiet adaptive fallback (top of function); return the
         # eager result for this call.
         _USE_COMPILE = False
         return _solve_box_qp_batch_impl(D, d, lower_bound, n_sweeps)

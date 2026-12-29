@@ -8,7 +8,7 @@ Moved out of `CLAUDE.md`, which links here.
 
 | `_USE_COMPILE` state | Path | Has fallback? |
 |---|---|---|
-| `False` (or `_solve_box_qp_batch_compiled is None`) | `_solve_box_qp_batch_adaptive_jit` (TorchScript JIT) | n/a |
+| `False` (or `_solve_box_qp_batch_compiled is None`) | `_solve_box_qp_batch_adaptive` (eager adaptive fallback) | n/a |
 | `None` (first call) | try compiled, except RuntimeError → fall back to eager | yes |
 | `True` (after first success) | `_solve_box_qp_batch_compiled` directly | **no** |
 
@@ -19,9 +19,9 @@ automatic recovery. For environments with unreliable torch.compile, set
 
 **v0.3.2 behavior change:** the `compile=False` path used to return
 `_solve_box_qp_batch_impl` (eager Python loop). It now returns
-`_solve_box_qp_batch_adaptive_jit`. The two paths converge to ~2e-4
+`_solve_box_qp_batch_adaptive`. The two paths converge to ~2e-4
 numerical agreement (different op ordering). When writing tests that
-assert equivalence, compare against `_solve_box_qp_batch_adaptive_jit`,
+assert equivalence, compare against `_solve_box_qp_batch_adaptive`,
 not `_solve_box_qp_batch_impl`. See commit `c068109`.
 
 **`calc_q_all`** (`_likelihood.py:320-353`) has the same lazy fallback
