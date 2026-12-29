@@ -3,6 +3,29 @@
 All notable changes to rctd-py are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.8] — 2026-12-29
+
+rctd-py 0.4.8 restores compatibility with PyTorch 2.16 ([#67](https://github.com/p-gueguen/rctd-py/issues/67), [#68](https://github.com/p-gueguen/rctd-py/pull/68)), hardens the Triton GPU path for consumer and low-VRAM GPUs ([#63](https://github.com/p-gueguen/rctd-py/pull/63)), keeps spatial counts sparse on host with `int16` VRAM accounting in `auto_batch_size` ([#64](https://github.com/p-gueguen/rctd-py/pull/64)), and cuts peak RAM when building CSR references ([#66](https://github.com/p-gueguen/rctd-py/pull/66), contributed by `@Bowen-Man`). `rctd run` CLI interface is unchanged.
+
+### Fixed
+- **PyTorch 2.16 compatibility** ([#67](https://github.com/p-gueguen/rctd-py/issues/67), [#68](https://github.com/p-gueguen/rctd-py/pull/68)):
+  - Removed `@torch.jit.script` from the non-compiled adaptive box-QP fallback (`_solve_box_qp_batch_adaptive`) after PyTorch 2.16 removed `torch.jit.script` (and related TorchScript frontend APIs), preventing `AttributeError` on import.
+  - Verified bit-identical on CPU (3,592/3,592 direct checks and 36/36 end-to-end runs across `full`/`doublet`/`multi`, `float64`/`float32`, including R-parity on `hippocampus_pixels`); zero runtime impact on default Triton GPU and Numba CPU paths (on the no-Numba CPU fallback: `1.12x` in `full`, `1.05x` in `doublet`, `0.81x` faster in `multi`).
+  - Added subprocess regression test `test_import_and_box_qp_without_torch_jit_script` simulating missing `torch.jit` APIs.
+- **Hardened Triton GPU path for consumer and low-VRAM GPUs** ([#63](https://github.com/p-gueguen/rctd-py/pull/63)):
+  - Gated `use_triton()` on `sm >= 7.0` (Volta+) with a cached 1-element runtime JIT probe and clean fallback to PyTorch GPU kernels if Triton compilation fails on an incomplete CUDA/WSL/container stack.
+  - Staged CPU counts directly into compact `int16`/`int32` GPU tensors via `prepare_y_int_from_cpu()` (`4x` less resident count VRAM vs `float64`, eliminating the temporary `float64 + int32` double-buffer spike in `doublet` and `multi` mode).
+  - Bounded `multi` and `doublet` Triton dispatch strictly by `batch_size` (`_dispatch_multi_triton()`).
+  - Measured on NVIDIA L40S (`float64`, `UMI_min=20`, `batch_size=10000`, `compile=False`), peak allocated VRAM dropped from `23.87 GB -> 3.17 GB` on `Atera WTA Cervical` `multi` mode (`714,536` cells, `K=7`), `7.97 GB -> 4.31 GB` across all modes on `VisiumHD Human` (`102,971` bins, `K=78`, with `doublet` runtime `391.9s -> 285.6s`), and `15.76 GB -> 3.26 GB` on `Atera WTA Breast` `multi` mode (`169,965` cells, `K=40`).
+
+### Changed
+- **Sparse host spatial counts and `int16` VRAM accounting in `auto_batch_size`** ([#64](https://github.com/p-gueguen/rctd-py/pull/64)):
+  - Keeps `RCTD.counts` sparse CSR on host through `fit_platform_effects()` and `run_rctd()`, streams sparse slices directly to compact `int16`/`int32` GPU or `int32` Numba host buffers in bounded chunks (`~256 MiB` staging), avoids allocating unused GPU counts in `multi` mode on Numba CPU, and passes compact `resident_bytes` to `auto_batch_size`.
+  - Measured on NVIDIA L40S (`doublet`, `float64`, `batch_size=10000`), host peak RSS dropped by 26.6%-32.2%: `22,927.8 -> 16,823.4 MB` on `atera_cervical`, `10,006.4 -> 7,202.6 MB` on `visiumhd_human_k78`, and `15,588.2 -> 10,575.2 MB` on `atera_breast`.
+- **Reduced peak RAM for CSR references** ([#65](https://github.com/p-gueguen/rctd-py/issues/65), [#66](https://github.com/p-gueguen/rctd-py/pull/66), contributed by `@Bowen-Man`):
+  - Carries original CSR row indices through filtering and seeded subsampling before gathering per-type rows in `Reference`.
+  - On a real 260,506-cell, 18,082-gene, 38-type CSR reference, median sampled peak RSS dropped **46.2%** (`7.236 GB -> 3.894 GB`) with byte-for-byte identical outputs.
+
 ## [0.4.7] — 2026-11-27
 
 rctd-py 0.4.7 adds fused Triton GPU kernels on CUDA ([#60](https://github.com/p-gueguen/rctd-py/pull/60)) with zero new dependencies (`triton` is bundled with PyTorch CUDA wheels) and runtime opt-out via `RCTD_TRITON=0`. Across 12 L40S benchmark cases (`full`, `doublet`, `multi`, `K=8..78`, `N=966..49,857`, `float64`/`float32`, `compile=False`), Triton achieves a **4.14x** geomean mode speedup (`2.30x` total, `1.51x` `choose_sigma`) and up to **35.94x** in doublet mode / **102.6x** less peak VRAM. On the full un-subsampled Visium HD Human dataset (`102,971` bins, `K=78`, `4,041` DE genes, `float64`), `doublet` mode drops from **30.4 min** (`v0.4.6`) to **6.5 min** (**4.65x** total, **5.28x** mode, **6.66x** faster than `v0.4.5`'s `43.5 min`), with **0 call flips** (`100%` concordance) and **0 NaNs**. `rctd run` CLI interface is unchanged.
