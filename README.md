@@ -131,3 +131,5 @@ Contributions welcome! See [CONTRIBUTING.md](https://github.com/p-gueguen/rctd-p
 ## License
 
 [GNU General Public License v3.0](https://github.com/p-gueguen/rctd-py/blob/main/LICENSE)
+
+Maintained by [Paul Gueguen](https://p-gueguen.github.io/) (Functional Genomics Center Zurich, ETH / UZH).
